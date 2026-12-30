@@ -1,5 +1,17 @@
 import { ApiError, api, apiFile, applicationPath } from "./api.ts";
 import {
+  clearSnapshot,
+  type PendingCompletion,
+  projectCompletions,
+  type QueuedCompletion,
+  queueCompletion,
+  readCompletions,
+  readOfflineState,
+  replaceConfirmedItem,
+  saveSnapshot,
+  settleCompletion,
+} from "./offline-store.ts";
+import {
   createProductImageCatalog,
   normalizeProductName,
   productImageFile,
@@ -32,6 +44,16 @@ const categoryLabels: Readonly<Record<string, string>> = {
 
 let currentUser: User | null = null;
 let currentState: AppState | null = null;
+let confirmedState: AppState | null = null;
+let pendingCompletions: PendingCompletion[] = [];
+let pendingRevision = 0;
+let confirmedRevision = 0;
+let successfulRefreshes = 0;
+let completionSyncRunning = false;
+let completionRetry: number | undefined;
+let checkingSession = false;
+const savingItems = new Set<string>();
+const incomingItemIds = new Set<string>();
 let activeListId = localStorage.getItem("active-list-id");
 let sortMode: "alphabetical" | "store" =
   localStorage.getItem("sort-mode") === "store" ? "store" : "alphabetical";
@@ -41,6 +63,7 @@ let productImageCacheKey = localStorage.getItem("product-image-cache-key") || ""
 let eventSource: EventSource | null = null;
 let refreshQueued = false;
 let queuedRefreshPreserveFocus = true;
+let queuedLiveRefresh = false;
 let refreshPromise: Promise<void> | null = null;
 const clientInstanceId = window.crypto.randomUUID();
 
@@ -65,28 +88,94 @@ void boot();
 
 async function boot(): Promise<void> {
   app.innerHTML = loadingMarkup("Einkaufszettel wird geöffnet …");
-  await loadProductImageCatalog();
+  if ("serviceWorker" in navigator) {
+    void navigator.serviceWorker
+      .register(applicationPath("/offline-worker.js"))
+      .catch(() => undefined);
+  }
+  void loadProductImageCatalog().then((loaded) => {
+    if (loaded && currentState && shoppingView !== "list") syncActiveListItems();
+  });
   const passwordResetToken = passwordResetTokenFromPath();
   if (passwordResetToken) {
     renderPasswordReset(passwordResetToken);
     return;
   }
+  await loadSavedShoppingList();
+  await connectSession();
+}
+
+async function loadSavedShoppingList(): Promise<void> {
   try {
-    currentUser = (await api<{ user: User }>("/api/session")).user;
+    const { snapshot, pending } = await readOfflineState();
+    if (snapshot) {
+      currentUser = snapshot.user;
+      confirmedState = snapshot.state;
+      pendingCompletions = pending;
+      displayShoppingState(false);
+    }
+  } catch {
+    // A browser that blocks local storage can still load the online shopping list.
+  }
+}
+
+async function connectSession(): Promise<void> {
+  if (checkingSession) return;
+  checkingSession = true;
+  try {
+    const { user } = await api<{ user: User }>("/api/session", {
+      signal: AbortSignal.timeout(6_000),
+    });
+    await useSession(user);
     await openApplication();
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
-      renderAuthentication("login");
+      await forgetSession();
+      return;
+    }
+    if (currentState) {
+      updateCompletionStatus();
+      scheduleCompletionRetry();
       return;
     }
     renderFatalError(error);
+  } finally {
+    checkingSession = false;
   }
+}
+
+async function useSession(user: User): Promise<void> {
+  if (currentUser?.id !== user.id || currentUser.householdId !== user.householdId) {
+    closeEventStream();
+    currentState = null;
+    confirmedState = null;
+    pendingCompletions = [];
+    incomingItemIds.clear();
+    confirmedRevision += 1;
+    app.innerHTML = loadingMarkup("Einkaufszettel wird geöffnet …");
+    await clearSnapshot().catch(() => undefined);
+  }
+  currentUser = user;
+  await loadPendingCompletions(user.id);
+}
+
+async function forgetSession(message = ""): Promise<void> {
+  currentUser = null;
+  currentState = null;
+  confirmedState = null;
+  pendingCompletions = [];
+  confirmedRevision += 1;
+  window.clearTimeout(completionRetry);
+  completionRetry = undefined;
+  await clearSnapshot().catch(() => undefined);
+  renderAuthentication("login", message);
 }
 
 async function loadProductImageCatalog(refresh = false): Promise<boolean> {
   try {
     const response = await fetch(productImageUrl("images/product-images.json"), {
       cache: refresh ? "reload" : "default",
+      signal: AbortSignal.timeout(6_000),
     });
     if (!response.ok) {
       return false;
@@ -226,7 +315,7 @@ async function submitAuthentication(event: SubmitEvent): Promise<void> {
       },
       method: "POST",
     });
-    currentUser = payload.user;
+    await useSession(payload.user);
     await openApplication();
   } catch (error) {
     renderAuthentication(mode, messageFromError(error));
@@ -236,86 +325,126 @@ async function submitAuthentication(event: SubmitEvent): Promise<void> {
 }
 
 async function openApplication(): Promise<void> {
-  await refreshState(false);
+  await refreshState(false, Boolean(currentState));
+  if (!currentUser) return;
   openEventStream();
+  void syncCompletions();
   await handleInvitationPath();
 }
 
-function refreshState(preserveFocus = true): Promise<void> {
+function refreshState(preserveFocus = true, live = false): Promise<void> {
   if (refreshPromise) {
     refreshQueued = true;
     queuedRefreshPreserveFocus = queuedRefreshPreserveFocus && preserveFocus;
+    queuedLiveRefresh ||= live;
     return refreshPromise;
   }
 
-  refreshPromise = runRefreshQueue(preserveFocus).finally(() => {
+  refreshPromise = runRefreshQueue(preserveFocus, live).finally(() => {
     refreshPromise = null;
   });
   return refreshPromise;
 }
 
-async function runRefreshQueue(preserveFocus: boolean): Promise<void> {
+async function runRefreshQueue(preserveFocus: boolean, live: boolean): Promise<void> {
   let nextPreserveFocus = preserveFocus;
+  let nextLive = live;
   do {
     refreshQueued = false;
     queuedRefreshPreserveFocus = true;
-    await refreshStateOnce(nextPreserveFocus);
+    queuedLiveRefresh = false;
+    await refreshStateOnce(nextPreserveFocus, nextLive);
     nextPreserveFocus = queuedRefreshPreserveFocus;
+    nextLive = queuedLiveRefresh;
   } while (refreshQueued);
 }
 
-async function refreshStateOnce(preserveFocus: boolean): Promise<void> {
+async function refreshStateOnce(preserveFocus: boolean, live: boolean): Promise<void> {
   try {
-    const previousState = currentState;
-    const previousActiveListId = activeListId;
-    const previousHouseholdId = currentState?.household.id || null;
-    currentState = await api<AppState>("/api/state");
-    const focusedName = preserveFocus
-      ? (document.activeElement as HTMLInputElement | null)?.name || null
-      : null;
-    const quickAddDraft = preserveFocus
-      ? Object.fromEntries(
-          [...document.querySelectorAll<HTMLInputElement>("[data-add-item] input")].map((input) => [
-            input.name,
-            input.value,
-          ]),
-        )
-      : null;
-    if (previousHouseholdId && previousHouseholdId !== currentState.household.id) {
-      currentUser = (await api<{ user: User }>("/api/session")).user;
+    const user = currentUser;
+    const revision = confirmedRevision;
+    const state = await api<AppState>("/api/state", { signal: AbortSignal.timeout(8_000) });
+    if (!user || currentUser?.id !== user.id) return;
+    if (state.household.id !== user.householdId) {
+      const session = await api<{ user: User }>("/api/session", {
+        signal: AbortSignal.timeout(6_000),
+      });
+      await useSession(session.user);
       openEventStream();
-    }
-    if (!currentState.lists.some((list) => list.id === activeListId)) {
-      activeListId = currentState.lists[0]?.id || null;
-    }
-    if (activeListId) {
-      localStorage.setItem("active-list-id", activeListId);
-    }
-    if (canSyncActiveList(previousState, currentState, previousActiveListId)) {
-      syncActiveListItems();
-    } else {
-      renderApplication();
-    }
-    if (focusedName) {
-      document.querySelector<HTMLInputElement>(`[name="${focusedName}"]`)?.focus();
-    }
-    if (quickAddDraft) {
-      for (const [name, value] of Object.entries(quickAddDraft)) {
-        const input = document.querySelector<HTMLInputElement>(`[data-add-item] [name="${name}"]`);
-        if (input) {
-          input.value = value;
-        }
-      }
-    }
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      currentUser = null;
-      currentState = null;
-      renderAuthentication("login", "Deine Sitzung ist abgelaufen.");
+      refreshQueued = true;
       return;
     }
-    showToast(messageFromError(error), "error");
+    await loadPendingCompletions(user.id);
+    if (currentUser?.id !== user.id) return;
+    if (revision !== confirmedRevision) {
+      refreshQueued = true;
+      queuedLiveRefresh ||= live;
+      return;
+    }
+    if (live && confirmedState) {
+      const oldItems = confirmedState.lists.find((list) => list.id === activeListId)?.items ?? [];
+      const oldIds = new Set(oldItems.map(({ id }) => id));
+      for (const item of state.lists.find((list) => list.id === activeListId)?.items ?? []) {
+        if (!item.completedAt && !oldIds.has(item.id)) incomingItemIds.add(item.id);
+      }
+    }
+    confirmedState = state;
+    successfulRefreshes += 1;
+    const saved = saveSnapshot({ user, state }).catch(() => undefined);
+    displayShoppingState(preserveFocus);
+    await saved;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      await forgetSession("Deine Sitzung ist abgelaufen.");
+      return;
+    }
+    if (currentState) {
+      updateCompletionStatus();
+    } else {
+      renderFatalError(error);
+    }
   }
+}
+
+function displayShoppingState(preserveFocus = true): void {
+  if (!confirmedState) return;
+  const previousState = currentState;
+  const previousActiveListId = activeListId;
+  currentState = projectCompletions(confirmedState, pendingCompletions);
+  const focusedName = preserveFocus
+    ? (document.activeElement as HTMLInputElement | null)?.name || null
+    : null;
+  const quickAddDraft = preserveFocus
+    ? Object.fromEntries(
+        [...document.querySelectorAll<HTMLInputElement>("[data-add-item] input")].map((input) => [
+          input.name,
+          input.value,
+        ]),
+      )
+    : null;
+  if (!currentState.lists.some((list) => list.id === activeListId)) {
+    activeListId = currentState.lists[0]?.id || null;
+  }
+  if (activeListId) {
+    localStorage.setItem("active-list-id", activeListId);
+  }
+  if (canSyncActiveList(previousState, currentState, previousActiveListId)) {
+    syncActiveListItems();
+  } else {
+    renderApplication();
+  }
+  if (focusedName) {
+    document.querySelector<HTMLInputElement>(`[name="${focusedName}"]`)?.focus();
+  }
+  if (quickAddDraft) {
+    for (const [name, value] of Object.entries(quickAddDraft)) {
+      const input = document.querySelector<HTMLInputElement>(`[data-add-item] [name="${name}"]`);
+      if (input) {
+        input.value = value;
+      }
+    }
+  }
+  updateCompletionStatus();
 }
 
 function renderApplication(): void {
@@ -331,7 +460,7 @@ function renderApplication(): void {
         </button>
         <div class="household-title">
           <strong>${escapeHtml(currentState.household.name)}</strong>
-          <span>${currentState.household.members.length} ${currentState.household.members.length === 1 ? "Person" : "Personen"}</span>
+          <span data-completion-status role="status">${currentState.household.members.length} ${currentState.household.members.length === 1 ? "Person" : "Personen"}</span>
         </div>
         <button class="icon-button" type="button" data-open-settings aria-label="Einstellungen">⚙</button>
       </header>
@@ -350,6 +479,7 @@ function renderApplication(): void {
     </div>
   `;
   bindApplicationEvents(activeList);
+  updateCompletionStatus();
 }
 
 function listMarkup(list: ShoppingList): string {
@@ -372,9 +502,7 @@ function listMarkup(list: ShoppingList): string {
       <section class="shopping-items ${shoppingView !== "list" ? "tile-shopping-items" : ""} ${shoppingView === "compact" ? "compact-tiles" : ""}" aria-label="Offene Produkte">
         ${
           activeItems.length
-            ? shoppingView !== "list"
-              ? openTilesMarkup(activeItems)
-              : openItemsMarkup(activeItems)
+            ? activeItemsMarkup(activeItems)
             : `<div class="empty-note"><span aria-hidden="true">✓</span><strong>Alles erledigt</strong><p>Füge unten etwas hinzu, sobald euch wieder etwas einfällt.</p></div>`
         }
       </section>
@@ -413,6 +541,15 @@ function openItemsMarkup(items: ReadonlyArray<ShoppingItem>): string {
         `<div class="category-heading" data-category-heading="${escapeHtml(category)}">${escapeHtml(categoryLabels[category] || "Sonstiges")}</div>${section.map(itemMarkup).join("")}`,
     )
     .join("");
+}
+
+function activeItemsMarkup(items: ReadonlyArray<ShoppingItem>): string {
+  const established = items.filter(({ id }) => !incomingItemIds.has(id));
+  const itemsById = new Map(items.map((item) => [item.id, item]));
+  const incoming = [...incomingItemIds].flatMap((id) => itemsById.get(id) ?? []);
+  if (shoppingView === "list")
+    return openItemsMarkup(established) + incoming.map(itemMarkup).join("");
+  return openTilesMarkup(established) + incoming.map(tileMarkup).join("");
 }
 
 function itemMarkup(item: ShoppingItem): string {
@@ -459,11 +596,10 @@ function tileMarkup(item: ShoppingItem): string {
     ? applicationPath(`/api/images/${item.imageId}`)
     : productImageUrl(productImageFile(productImageCatalog, item.name));
   const fallbackSource = productImageUrl(unknownProductImageFile);
-  return `<article class="product-tile" data-item-id="${escapeHtml(item.id)}" data-item-version="${escapeHtml(item.updatedAt)}">
+  return `<article class="product-tile" data-item-id="${escapeHtml(item.id)}" data-item-version="${escapeHtml(item.updatedAt)}" data-image-source="${escapeHtml(imageSource)}">
     <button class="product-tile-main" type="button" data-toggle-item aria-label="${escapeHtml(item.name)} als erledigt markieren">
       <span class="product-tile-image">
         <img src="${escapeHtml(imageSource)}" data-fallback-src="${escapeHtml(fallbackSource)}" alt="" loading="lazy" decoding="async">
-        <span class="tile-complete" aria-hidden="true">✓</span>
       </span>
       <span class="product-tile-info">
         <strong>${escapeHtml(item.name)}</strong>
@@ -518,6 +654,7 @@ function bindApplicationEvents(activeList: ShoppingList | null): void {
   }
   for (const tab of app.querySelectorAll<HTMLButtonElement>("[data-list-id]")) {
     tab.addEventListener("click", () => {
+      incomingItemIds.clear();
       activeListId = tab.dataset.listId || null;
       if (activeListId) {
         localStorage.setItem("active-list-id", activeListId);
@@ -544,6 +681,7 @@ function bindApplicationEvents(activeList: ShoppingList | null): void {
       }
     });
   app.querySelector<HTMLButtonElement>("[data-sort-mode]")?.addEventListener("click", () => {
+    incomingItemIds.clear();
     sortMode = sortMode === "alphabetical" ? "store" : "alphabetical";
     localStorage.setItem("sort-mode", sortMode);
     renderApplication();
@@ -731,6 +869,7 @@ function openMobileListActions(list: ShoppingList): void {
     openVoiceDialog(list.id);
   });
   dialog.querySelector<HTMLButtonElement>("[data-mobile-sort]")?.addEventListener("click", () => {
+    incomingItemIds.clear();
     sortMode = sortMode === "alphabetical" ? "store" : "alphabetical";
     localStorage.setItem("sort-mode", sortMode);
     dialog.close();
@@ -822,44 +961,162 @@ async function toggleItem(row: HTMLElement | null): Promise<void> {
   const itemId = row?.dataset.itemId;
   const list = currentState?.lists.find((candidate) => candidate.id === activeListId);
   const item = list?.items.find((candidate) => candidate.id === itemId);
-  if (!item) {
-    return;
-  }
-  row?.classList.toggle("leaving", !item.completedAt);
+  if (!item) return;
   try {
-    const result = await api<{ item: ShoppingItem }>(
-      `/api/items/${encodeURIComponent(item.id)}/completed`,
-      {
-        body: { clientInstanceId, completed: !item.completedAt },
-        method: "PUT",
-      },
-    );
-    replaceItemInCurrentState(result.item);
-    syncActiveListItems();
-    if (item.completedAt && !result.item.completedAt) {
-      scrollItemIntoView(result.item.id);
-    }
+    await saveItemCompletion(item, !item.completedAt);
   } catch (error) {
-    row?.classList.remove("leaving");
     showToast(messageFromError(error), "error");
   }
 }
 
-function replaceItemInCurrentState(updatedItem: ShoppingItem): void {
-  if (!currentState || !activeListId) {
-    return;
-  }
-  currentState = {
-    ...currentState,
-    lists: currentState.lists.map((list) =>
-      list.id === activeListId
-        ? {
-            ...list,
-            items: list.items.map((item) => (item.id === updatedItem.id ? updatedItem : item)),
-          }
-        : list,
-    ),
+async function saveItemCompletion(item: ShoppingItem, completed: boolean): Promise<void> {
+  const user = currentUser;
+  if (!user || savingItems.has(item.id)) return;
+  savingItems.add(item.id);
+  const request: QueuedCompletion = {
+    accountId: user.id,
+    householdId: user.householdId,
+    itemId: item.id,
+    name: item.name,
+    completed,
+    operation: {
+      id: crypto.randomUUID(),
+      expectedVersion: item.completionVersion,
+      performedAt: new Date().toISOString(),
+    },
   };
+  try {
+    let entry: PendingCompletion;
+    try {
+      entry = await queueCompletion(request);
+    } catch {
+      if (!navigator.onLine || pendingCompletions.some(({ itemId }) => itemId === item.id)) {
+        throw new Error("Das Häkchen konnte auf diesem Gerät nicht gespeichert werden.");
+      }
+      const { item: updated } = await sendCompletion(request);
+      if (currentUser?.id === user.id && confirmedState) {
+        confirmedState = replaceConfirmedItem(confirmedState, updated);
+        confirmedRevision += 1;
+        displayShoppingState();
+        if (!completed) scrollItemIntoView(item.id);
+      }
+      return;
+    }
+    if (currentUser?.id !== user.id) return;
+    pendingRevision += 1;
+    if (!pendingCompletions.some(({ sequence }) => sequence === entry.sequence)) {
+      pendingCompletions.push(entry);
+    }
+    displayShoppingState();
+    if (!completed) scrollItemIntoView(item.id);
+    void syncCompletions();
+  } finally {
+    savingItems.delete(item.id);
+  }
+}
+
+function sendCompletion({
+  accountId,
+  householdId,
+  itemId,
+  operation,
+  completed,
+}: QueuedCompletion) {
+  return api<{ item: ShoppingItem }>(`/api/items/${encodeURIComponent(itemId)}/completed`, {
+    body: { accountId, householdId, operation, completed, clientInstanceId },
+    method: "PUT",
+    signal: AbortSignal.timeout(8_000),
+  });
+}
+
+async function loadPendingCompletions(accountId: string): Promise<void> {
+  const revision = pendingRevision;
+  const entries = await readCompletions(accountId).catch(() => undefined);
+  if (entries && currentUser?.id === accountId && revision === pendingRevision) {
+    pendingCompletions = entries;
+  }
+}
+
+function updateCompletionStatus(): void {
+  const status = app.querySelector<HTMLElement>("[data-completion-status]");
+  if (!status || !currentState) return;
+  const count = pendingCompletions.length;
+  const members = currentState.household.members.length;
+  const label = count === 1 ? "1 Änderung wartet" : count > 1 ? `${count} Änderungen warten` : "";
+  const text =
+    label ||
+    (!navigator.onLine ? "Offline" : `${members} ${members === 1 ? "Person" : "Personen"}`);
+  if (status.textContent !== text) status.textContent = text;
+}
+
+function scheduleCompletionRetry(): void {
+  if (completionRetry !== undefined || !currentUser || !navigator.onLine) return;
+  completionRetry = window.setTimeout(() => {
+    completionRetry = undefined;
+    resumeShoppingConnection();
+  }, 5_000);
+}
+
+async function syncCompletions(): Promise<void> {
+  const user = currentUser;
+  if (completionSyncRunning || !user || !confirmedState || !navigator.onLine) return;
+  completionSyncRunning = true;
+  window.clearTimeout(completionRetry);
+  completionRetry = undefined;
+  try {
+    while (currentUser?.id === user.id && navigator.onLine) {
+      const entry = pendingCompletions[0];
+      if (!entry || !confirmedState) return;
+      let updated: ShoppingItem | undefined;
+      let rejected = false;
+      try {
+        ({ item: updated } = await sendCompletion(entry));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          await forgetSession("Melde dich an, um ausstehende Häkchen zu übertragen.");
+          return;
+        }
+        if (
+          error instanceof ApiError &&
+          error.code === "completion_account_changed" &&
+          entry.householdId === currentUser?.householdId
+        ) {
+          await connectSession();
+          return;
+        }
+        if (!(error instanceof ApiError) || ![400, 404, 409].includes(error.status)) {
+          scheduleCompletionRetry();
+          return;
+        }
+        rejected = true;
+        const beforeRefresh = successfulRefreshes;
+        await refreshState(true, true);
+        if (beforeRefresh === successfulRefreshes) {
+          scheduleCompletionRetry();
+          return;
+        }
+      }
+      if (currentUser?.id !== user.id || !confirmedState) return;
+      if (updated) confirmedState = replaceConfirmedItem(confirmedState, updated);
+      confirmedRevision += 1;
+      const saving = settleCompletion(entry.sequence, { user: currentUser, state: confirmedState });
+      await saving;
+      if (currentUser?.id !== user.id) return;
+      pendingRevision += 1;
+      pendingCompletions = pendingCompletions.filter(({ sequence }) => sequence !== entry.sequence);
+      displayShoppingState();
+      if (rejected)
+        showToast(
+          `„${entry.name}“ wurde inzwischen geändert. Das Häkchen wurde nicht übertragen.`,
+          "error",
+        );
+    }
+  } catch {
+    scheduleCompletionRetry();
+  } finally {
+    completionSyncRunning = false;
+    updateCompletionStatus();
+  }
 }
 
 function syncActiveListItems(): void {
@@ -874,9 +1131,7 @@ function syncActiveListItems(): void {
   const activeItems = list.items.filter((item) => !item.completedAt);
   const completedItems = list.items.filter((item) => item.completedAt);
   const openMarkup = activeItems.length
-    ? shoppingView !== "list"
-      ? openTilesMarkup(activeItems)
-      : openItemsMarkup(activeItems)
+    ? activeItemsMarkup(activeItems)
     : `<div class="empty-note"><span aria-hidden="true">✓</span><strong>Alles erledigt</strong><p>Füge unten etwas hinzu, sobald euch wieder etwas einfällt.</p></div>`;
   reconcileOpenItems(openContainer, openMarkup);
 
@@ -937,7 +1192,8 @@ function canReuseRenderedElement(existing: Element, desired: Element): boolean {
   const desiredElement = desired as HTMLElement;
   return (
     existing.className === desired.className &&
-    existingElement.dataset.itemVersion === desiredElement.dataset.itemVersion
+    existingElement.dataset.itemVersion === desiredElement.dataset.itemVersion &&
+    existingElement.dataset.imageSource === desiredElement.dataset.imageSource
   );
 }
 
@@ -1115,10 +1371,7 @@ function openItemDialog(item: ShoppingItem): void {
           });
         }
         if (item.completedAt) {
-          await api(`/api/items/${item.id}/completed`, {
-            body: { clientInstanceId, completed: false },
-            method: "PUT",
-          });
+          await saveItemCompletion(item, false);
         }
         dialog.close();
         await refreshState(false);
@@ -1906,9 +2159,7 @@ async function logout(dialog: HTMLDialogElement): Promise<void> {
     await api("/api/auth/logout", { method: "POST" });
   } finally {
     dialog.close();
-    currentUser = null;
-    currentState = null;
-    renderAuthentication("login");
+    await forgetSession();
   }
 }
 
@@ -1982,12 +2233,13 @@ function openEventStream(): void {
       // A malformed live event still triggers a safe state reconciliation.
     }
     if (sourceClientInstanceId !== clientInstanceId) {
-      void refreshState();
+      void refreshState(true, true);
     }
   });
   eventSource.addEventListener("ready", () => {
     void verifyVersion();
-    void refreshState();
+    void refreshState(true, true);
+    void syncCompletions();
   });
 }
 
@@ -2086,32 +2338,41 @@ function escapeHtml(value: string): string {
 
 async function verifyVersion(): Promise<void> {
   try {
-    const response = await fetch(applicationPath("/api/version"), { cache: "no-store" });
+    const response = await fetch(applicationPath("/api/version"), {
+      cache: "no-store",
+      signal: AbortSignal.timeout(6_000),
+    });
     const payload = (await response.json()) as { version?: unknown };
     const currentVersion = document.documentElement.dataset.version;
     if (typeof payload.version === "string" && payload.version !== currentVersion) {
       window.location.reload();
     }
   } catch {
-    showToast(
-      navigator.onLine ? "Verbindung wird wiederhergestellt …" : "Du bist offline.",
-      "error",
-    );
+    updateCompletionStatus();
   }
+}
+
+function resumeShoppingConnection(): void {
+  if (!currentUser || !navigator.onLine) return;
+  if (!eventSource) {
+    void connectSession();
+    return;
+  }
+  void verifyVersion();
+  void refreshState(true, true);
+  void syncCompletions();
 }
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
-    void verifyVersion();
-    if (currentUser) {
-      void refreshState();
-    }
+    resumeShoppingConnection();
   }
 });
 window.addEventListener("online", () => {
-  void verifyVersion();
-  if (currentUser) {
-    void refreshState();
-  }
+  updateCompletionStatus();
+  resumeShoppingConnection();
 });
-window.addEventListener("pageshow", () => void verifyVersion());
+window.addEventListener("offline", updateCompletionStatus);
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) resumeShoppingConnection();
+});

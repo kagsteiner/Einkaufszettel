@@ -160,7 +160,9 @@ Die Architektur trennt Browseroberfläche, API, Domänenlogik und Persistenz. Da
 
 Abhängigkeiten werden bewusst gering gehalten, sicherheitskritische Standardlösungen werden jedoch nicht selbst erfunden. Alle Produktionszugriffe erfolgen über HTTPS. Jede Serveroperation prüft die Sitzung und die Haushaltsmitgliedschaft. Eingaben werden validiert, Datenbankabfragen parametrisiert und sensible Endpunkte gegen Missbrauch begrenzt. Datenbank und Bilder werden regelmäßig gesichert; Wiederherstellungen müssen getestet werden.
 
-Die App besitzt ein Web-App-Manifest, aber keinen cache-basierten Service Worker. HTML und API-Antworten verwenden `no-store`; gehashte JavaScript- und CSS-Dateien dürfen unveränderlich gecacht werden. Beim Start, Wiederanzeigen, Online-Wechsel und SSE-Neuverbinden prüft der Client die Build-Version und lädt bei Abweichung vollständig neu. Ein späterer Push-Service-Worker darf keinen `fetch`- oder Cache-Handler enthalten.
+Die App besitzt ein Web-App-Manifest und speichert über einen Service Worker die öffentliche App-Oberfläche für den Offline-Start. HTML und API-Antworten verwenden weiterhin `no-store`; der Service Worker speichert keine authentifizierten API-Antworten. Geschützte Produktfotos benötigen eine Verbindung, falls der Browser sie nicht bereits im Cache hat. Gehashte JavaScript- und CSS-Dateien dürfen unveränderlich gecacht werden.
+
+Nach einem Online-Besuch lässt sich der zuletzt geladene Zettel ohne Verbindung öffnen. Beim Abhaken oder Wiederöffnen speichert die App die Änderung in IndexedDB und aktualisiert den sichtbaren Zettel sofort nach der lokalen Speicherung. Beim Start, Wiederanzeigen, Online-Wechsel und SSE-Neuverbinden überträgt die App ausstehende Aufträge automatisch. Der Server übernimmt einen Auftrag höchstens einmal und prüft, ob er zum selben Einkaufszyklus gehört. Der Zeitpunkt des Häkchens fließt in die Kaufhistorie ein. Die App kennzeichnet wartende Änderungen. Live hinzugefügte Produkte werden beim geöffneten Zettel hinten angefügt. Neue Produkte anzulegen und andere Zetteländerungen benötigen eine Verbindung.
 
 ## Qualitätssicherung
 

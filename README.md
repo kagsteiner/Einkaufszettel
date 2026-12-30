@@ -89,7 +89,7 @@ Katalog, bricht er ohne Änderung ab. Anschließend muss `npm run check` ausgef�
 
 Setze mindestens `APP_ENV=production`, eine HTTPS-`APP_ORIGIN`, `DATABASE_PATH`, `UPLOAD_DIRECTORY` und `APP_ENCRYPTION_KEY`. Für einen Betrieb unter einem Unterpfad wie `/zettel` setze zusätzlich `APP_BASE_PATH=/zettel`. Der Server erwartet HTTPS-Terminierung durch einen Reverse Proxy. `TRUST_PROXY=true` ist nur korrekt, wenn der Proxy eingehende `X-Forwarded-For`-Header zuverlässig ersetzt.
 
-SQLite-Migrationen laufen beim Start. Sichere Datenbank und Upload-Verzeichnis gemeinsam und teste die Wiederherstellung. Es gibt absichtlich keinen cache-basierten Service Worker; HTML und API bleiben `no-store`, während gehashte Assets langfristig gecacht werden dürfen.
+SQLite-Migrationen laufen beim Start. Sichere Datenbank und Upload-Verzeichnis gemeinsam und teste die Wiederherstellung. Der Service Worker hält die öffentliche App-Oberfläche für den Offline-Start vor. Authentifizierte API-Antworten bleiben `no-store`. Der letzte Zettelstand und ausstehende Häkchen liegen pro Browser und App-Pfad in IndexedDB.
 
 ## Warum nicht veröffentlicht?
 

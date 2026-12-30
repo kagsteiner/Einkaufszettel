@@ -12,6 +12,7 @@ export type Quantity = Readonly<{ amount: string; id: string; unit: string }>;
 export type ShoppingItem = Readonly<{
   category: string;
   completedAt: string | null;
+  completionVersion: string;
   id: string;
   imageId: string | null;
   name: string;

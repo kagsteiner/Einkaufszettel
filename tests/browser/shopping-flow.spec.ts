@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { createServer, request } from "node:http";
+import type { AddressInfo } from "node:net";
 import { expect, test } from "@playwright/test";
 
 test("the app shell advertises browser, iOS and Android icons", async ({ page }) => {
@@ -71,6 +74,97 @@ test("loading the shopping list renews both login cookies", async ({ page, conte
     expect(renewed?.value).toBe(cookie.value);
     expect(renewed?.expires).toBeGreaterThan(nowInSeconds + 399 * dayInSeconds);
   }
+});
+
+test.describe("offline shopping", () => {
+  test.use({ serviceWorkers: "allow" });
+  test("offline check-offs survive closing the tab and sync without restoring old tiles", async ({
+    browser,
+    context,
+    page,
+  }, testInfo) => {
+    const origin = new URL("/", testInfo.project.use.baseURL).origin;
+    const network = await interruptibleConnection(origin);
+    const otherContext = await browser.newContext({ baseURL: origin });
+    try {
+      await register(
+        page,
+        "Offline Einkauf",
+        `offline-${testInfo.project.name}@example.com`,
+        network.url,
+      );
+      const csrf = (await context.cookies()).find(({ name }) => name === "zettel_csrf");
+      expect(csrf).toBeDefined();
+      await otherContext.addCookies(await context.cookies());
+      const headers = { Origin: origin, "X-CSRF-Token": csrf?.value ?? "" };
+      const created = await page.request.post("/api/lists", { headers, data: { name: "Einkauf" } });
+      expect(created.ok()).toBe(true);
+      const { list } = (await created.json()) as { list: { id: string } };
+      const itemsPath = `/api/lists/${list.id}/items`;
+      for (const name of ["Basilikum", "Erdbeeren", "Hafermilch"]) {
+        expect((await page.request.post(itemsPath, { headers, data: { name } })).ok()).toBe(true);
+      }
+      await page.reload();
+      await page.getByRole("button", { name: "Aktionen" }).click();
+      await page.getByRole("button", { name: "Kompaktansicht" }).click();
+      await expect(page.locator(".product-tile")).toHaveCount(3);
+      await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+
+      network.disconnect();
+      await page.getByRole("button", { name: "Basilikum als erledigt markieren" }).click();
+      await page.getByRole("button", { name: "Erdbeeren als erledigt markieren" }).click();
+      await expect(page.locator(".product-tile")).toHaveCount(1);
+      await expect(page.getByText("2 Änderungen warten")).toBeVisible();
+      await page.close();
+
+      const beforeSync = await otherContext.request.get("/api/state");
+      const serverItems = (await beforeSync.json()).lists[0].items as Array<{
+        completedAt: string | null;
+      }>;
+      expect(serverItems.every(({ completedAt }) => completedAt === null)).toBe(true);
+      expect(
+        (await otherContext.request.post(itemsPath, { headers, data: { name: "Apfel" } })).ok(),
+      ).toBe(true);
+
+      const reopened = await context.newPage();
+      await reopened.goto(network.url, { waitUntil: "domcontentloaded" });
+      await expect(reopened.getByText("2 Änderungen warten")).toBeVisible();
+      await expect(reopened.locator(".product-tile strong")).toHaveText(["Hafermilch"]);
+
+      network.reconnect();
+      await reopened.evaluate(() => window.dispatchEvent(new Event("online")));
+      await expect(reopened.locator(".product-tile strong")).toHaveText(["Hafermilch", "Apfel"], {
+        timeout: 12_000,
+      });
+      await expect(reopened.locator("[data-completion-status]")).toHaveText("1 Person", {
+        timeout: 15_000,
+      });
+      expect(network.completionResponses()).toBeGreaterThanOrEqual(3);
+      await expect(reopened.getByText("Bereits gekauft (2)", { exact: true })).toBeVisible();
+      const synced = await otherContext.request.get("/api/state");
+      const syncedItems = (await synced.json()).lists[0].items as Array<{
+        name: string;
+        completedAt: string | null;
+      }>;
+      expect(
+        syncedItems
+          .filter(({ completedAt }) => completedAt)
+          .map(({ name }) => name)
+          .sort(),
+      ).toEqual(["Basilikum", "Erdbeeren"]);
+      expect(
+        (await otherContext.request.post(itemsPath, { headers, data: { name: "Aprikose" } })).ok(),
+      ).toBe(true);
+      await expect(reopened.locator(".product-tile strong")).toHaveText([
+        "Hafermilch",
+        "Apfel",
+        "Aprikose",
+      ]);
+    } finally {
+      await network.close();
+      await otherContext.close();
+    }
+  });
 });
 
 test("a password reset link asks once for a new password", async ({ page }) => {
@@ -661,16 +755,79 @@ test("a household can maintain a live mobile shopping list", async ({ page }, te
     .getByRole("button", { name: "Als erledigt markieren" })
     .click();
   await expect(page.getByText("Bereits gekauft (1)", { exact: true })).toBeVisible();
-
-  const registrations = await page.evaluate(async () => navigator.serviceWorker.getRegistrations());
-  expect(registrations).toHaveLength(0);
 });
 
-async function register(page: import("@playwright/test").Page, name: string, email: string) {
+async function interruptibleConnection(origin: string) {
+  let connected = true;
+  let completionResponses = 0;
+  const proxy = createServer((incoming, outgoing) => {
+    if (!connected || !incoming.url) {
+      outgoing.destroy();
+      return;
+    }
+    const url = new URL(incoming.url, origin);
+    const upstream = request(
+      url,
+      {
+        method: incoming.method,
+        headers: {
+          ...incoming.headers,
+          host: url.host,
+          ...(incoming.headers.origin ? { origin } : {}),
+        },
+      },
+      (response) => {
+        if (
+          incoming.method === "PUT" &&
+          url.pathname.endsWith("/completed") &&
+          response.statusCode === 200
+        ) {
+          completionResponses += 1;
+          if (completionResponses === 1) {
+            response.resume();
+            // The upstream write succeeded but the browser gets no confirmation.
+            outgoing.writeHead(503).end();
+            return;
+          }
+        }
+        outgoing.writeHead(response.statusCode ?? 502, response.headers);
+        response.pipe(outgoing);
+      },
+    );
+    outgoing.on("close", () => upstream.destroy());
+    upstream.on("error", () => outgoing.destroy());
+    incoming.pipe(upstream);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  return {
+    url: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}/`,
+    disconnect() {
+      connected = false;
+      proxy.closeAllConnections();
+    },
+    reconnect() {
+      connected = true;
+    },
+    completionResponses: () => completionResponses,
+    close: () =>
+      new Promise<void>((resolve) => {
+        proxy.close(() => resolve());
+        proxy.closeAllConnections();
+      }),
+  };
+}
+
+async function register(
+  page: import("@playwright/test").Page,
+  name: string,
+  email: string,
+  url = "/",
+) {
   const addressSuffix =
     [...email].reduce((total, character) => total + character.charCodeAt(0), 0) % 250;
   await page.setExtraHTTPHeaders({ "X-Forwarded-For": `198.51.100.${addressSuffix + 1}` });
-  await page.goto("/");
+  await page.goto(url);
   await page.getByRole("button", { name: "Neu hier" }).click();
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("E-Mail", { exact: true }).fill(email);

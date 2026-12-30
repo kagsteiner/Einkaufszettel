@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { CompletionOperation } from "../shared/completion-operation.ts";
 import {
   inferProductCategory,
   isProductCategory,
@@ -20,6 +21,7 @@ const maximumOverdueDays = 14;
 type ItemRow = {
   category: ProductCategory;
   completed_at: string | null;
+  completion_version: string;
   created_at: string;
   id: string;
   image_id: string | null;
@@ -43,6 +45,7 @@ type QuantityRow = {
 export type ShoppingItem = Readonly<{
   category: ProductCategory;
   completedAt: string | null;
+  completionVersion: string;
   id: string;
   imageId: string | null;
   name: string;
@@ -355,10 +358,18 @@ export class ShoppingService {
           : existing.purchase_note;
       this.database
         .prepare(
-          `UPDATE items SET completed_at = NULL, note = ?, purchase_note = ?,
+          `UPDATE items SET completion_version = CASE WHEN completed_at IS NULL THEN completion_version ELSE ? END,
+           completed_at = NULL, note = ?, purchase_note = ?,
            updated_by_user_id = ?, updated_at = ? WHERE id = ?`,
         )
-        .run(nextPersistentNote, nextPurchaseNote, user.id, now, existing.id);
+        .run(
+          wasCompleted ? randomUUID() : "",
+          nextPersistentNote,
+          nextPurchaseNote,
+          user.id,
+          now,
+          existing.id,
+        );
       return {
         item: this.getItem(user, existing.id),
         merge: wasCompleted
@@ -531,23 +542,49 @@ export class ShoppingService {
     });
   }
 
-  setCompleted(user: AuthenticatedUser, itemId: string, completed: boolean): ShoppingItem {
+  setCompleted(
+    user: AuthenticatedUser,
+    itemId: string,
+    completed: boolean,
+    operation?: CompletionOperation,
+  ): ShoppingItem {
     return inTransaction(this.database, () => {
       const item = this.assertItemAccess(user, itemId);
-      if ((item.completed_at !== null) === completed) {
+      if (operation) {
+        const previous = this.database
+          .prepare("SELECT item_id FROM item_completion_operations WHERE id = ?")
+          .get(operation.id) as { item_id: string } | undefined;
+        if (previous?.item_id === itemId) {
+          return this.getItem(user, itemId);
+        }
+        if (previous || item.completion_version !== operation.expectedVersion) {
+          throw new AppError(
+            409,
+            "completion_conflict",
+            "Der Einkaufsstatus wurde inzwischen geändert.",
+          );
+        }
+        this.database
+          .prepare("INSERT INTO item_completion_operations (id, item_id) VALUES (?, ?)")
+          .run(operation.id, itemId);
+      } else if ((item.completed_at !== null) === completed) {
         return this.getItem(user, itemId);
       }
       const now = new Date().toISOString();
-      if (completed) {
+      const purchasedAt = completed
+        ? (item.completed_at ??
+          (operation && operation.performedAt < now ? operation.performedAt : now))
+        : null;
+      if (purchasedAt && !item.completed_at) {
         this.database
           .prepare("INSERT INTO item_purchase_events (id, item_id, purchased_at) VALUES (?, ?, ?)")
-          .run(randomUUID(), item.id, now);
+          .run(randomUUID(), item.id, purchasedAt);
       }
       this.database
         .prepare(
-          "UPDATE items SET completed_at = ?, updated_by_user_id = ?, updated_at = ? WHERE id = ?",
+          "UPDATE items SET completed_at = ?, completion_version = ?, updated_by_user_id = ?, updated_at = ? WHERE id = ?",
         )
-        .run(completed ? now : null, user.id, now, item.id);
+        .run(purchasedAt, operation?.id ?? randomUUID(), user.id, now, item.id);
       return this.getItem(user, itemId);
     });
   }
@@ -884,6 +921,7 @@ function toItem(row: ItemRow, quantities: QuantityRow[]): ShoppingItem {
   return {
     category: row.category,
     completedAt: row.completed_at,
+    completionVersion: row.completion_version,
     id: row.id,
     imageId: row.image_id,
     name: row.name,

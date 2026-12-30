@@ -40,6 +40,25 @@ const toPublicPath = (filePath: string): string => {
   const path = relative(outputDirectory, absolutePath).split(sep).join("/");
   return path;
 };
+const clientAssets = [toPublicPath(javaScriptPath)];
+if (javaScriptMetadata.cssBundle) clientAssets.push(toPublicPath(javaScriptMetadata.cssBundle));
+const { unknownProductImageFile } = await import("../src/shared/product-image-catalog.ts");
+await build({
+  entryPoints: [resolve(sourceDirectory, "offline-worker.ts")],
+  outfile: resolve(outputDirectory, "offline-worker.js"),
+  platform: "browser",
+  format: "iife",
+  target: ["safari17", "chrome120"],
+  minify: production,
+  define: {
+    offlineVersion: JSON.stringify(version),
+    offlineFiles: JSON.stringify([
+      ...clientAssets,
+      unknownProductImageFile,
+      "images/product-images.json",
+    ]),
+  },
+});
 
 const template = await readFile(resolve(sourceDirectory, "index.html"), "utf8");
 const html = template

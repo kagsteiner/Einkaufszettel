@@ -507,13 +507,6 @@ h2 {
   grid-template-columns: 2.6rem minmax(0, 1fr) minmax(3.5rem, auto);
   align-items: center;
   gap: 0.65rem;
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
-}
-.shopping-row.leaving {
-  opacity: 0.3;
-  transform: translateX(0.5rem);
 }
 .check-button {
   width: 2.6rem;
@@ -642,17 +635,12 @@ h2 {
   background: #fffdf8;
   box-shadow: 0 0.3rem 1rem rgb(40 50 43 / 7%);
   transition:
-    opacity 180ms ease,
     transform 180ms ease,
     box-shadow 180ms ease;
 }
 .product-tile:hover {
   box-shadow: 0 0.55rem 1.3rem rgb(40 50 43 / 12%);
   transform: translateY(-0.1rem);
-}
-.product-tile.leaving {
-  opacity: 0.55;
-  transform: scale(0.97);
 }
 .product-tile-main {
   width: 100%;
@@ -682,28 +670,6 @@ h2 {
   height: 100%;
   display: block;
   object-fit: cover;
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
-}
-.tile-complete {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  opacity: 0;
-  color: #fff;
-  background: rgb(38 56 46 / 70%);
-  font-size: clamp(2.3rem, 5vw, 4rem);
-  font-weight: 900;
-  transition: opacity 180ms ease;
-}
-.product-tile.leaving .tile-complete {
-  opacity: 1;
-}
-.product-tile.leaving .product-tile-image img {
-  opacity: 0.45;
-  transform: scale(0.96);
 }
 .product-tile-info {
   min-height: 4.55rem;

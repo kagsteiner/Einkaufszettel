@@ -329,7 +329,21 @@ export async function handleApiRequest(
       if (typeof body.completed !== "boolean") {
         throw new AppError(400, "invalid_input", "Der Erledigt-Status ist ungültig.");
       }
-      const item = shoppingService.setCompleted(user, itemCompletedMatch[1], body.completed);
+      const operation =
+        body.operation === undefined ? undefined : readCompletionOperation(body.operation);
+      if (operation && (body.accountId !== user.id || body.householdId !== user.householdId)) {
+        throw new AppError(
+          409,
+          "completion_account_changed",
+          "Der Auftrag gehört zu einem anderen Zettelstand.",
+        );
+      }
+      const item = shoppingService.setCompleted(
+        user,
+        itemCompletedMatch[1],
+        body.completed,
+        operation,
+      );
       eventHub.publish(
         user.householdId,
         typeof body.clientInstanceId === "string" ? body.clientInstanceId : undefined,
@@ -409,6 +423,26 @@ export async function handleApiRequest(
     }
     throw error;
   }
+}
+
+function readCompletionOperation(value: unknown) {
+  if (!value || typeof value !== "object") {
+    throw new AppError(400, "invalid_input", "Der Offline-Auftrag ist ungültig.");
+  }
+  const { id, expectedVersion, performedAt } = value as Record<string, unknown>;
+  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+  if (
+    typeof id !== "string" ||
+    !uuid.test(id) ||
+    typeof expectedVersion !== "string" ||
+    (expectedVersion !== "" && !uuid.test(expectedVersion)) ||
+    typeof performedAt !== "string" ||
+    !Number.isFinite(Date.parse(performedAt)) ||
+    new Date(performedAt).toISOString() !== performedAt
+  ) {
+    throw new AppError(400, "invalid_input", "Der Offline-Auftrag ist ungültig.");
+  }
+  return { id, expectedVersion, performedAt };
 }
 
 function authenticateWrite(

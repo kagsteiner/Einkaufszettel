@@ -16,7 +16,11 @@ export function applicationPath(path: string): string {
 
 export async function api<T>(
   path: string,
-  options: { body?: unknown; method?: "DELETE" | "GET" | "PATCH" | "POST" | "PUT" } = {},
+  options: {
+    body?: unknown;
+    method?: "DELETE" | "GET" | "PATCH" | "POST" | "PUT";
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   const method = options.method || "GET";
   const headers = new Headers({ Accept: "application/json" });
@@ -36,6 +40,7 @@ export async function api<T>(
     credentials: "same-origin",
     headers,
     method,
+    signal: options.signal,
   });
   if (!response.ok) {
     const payload = (await response.json().catch(() => null)) as {

@@ -35,6 +35,7 @@ test("all initial tables are created by the migration runner", () => {
     "households",
     "images",
     "invitations",
+    "item_completion_operations",
     "item_purchase_events",
     "items",
     "pantry_items",
@@ -53,7 +54,7 @@ test("all initial tables are created by the migration runner", () => {
     .get() as {
     count: number;
   };
-  assert.equal(migrationCount.count, 7);
+  assert.equal(migrationCount.count, 8);
 });
 
 test("foreign keys are active", () => {

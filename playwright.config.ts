@@ -17,6 +17,8 @@ export default defineConfig({
   testDir: "tests/browser",
   use: {
     baseURL: "http://127.0.0.1:3012",
+    // Keep request mocks deterministic. The offline suite explicitly enables the real worker.
+    serviceWorkers: "block",
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
   },

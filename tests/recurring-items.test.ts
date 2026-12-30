@@ -49,6 +49,40 @@ test("only transitions to completed create purchase events", () => {
   assert.equal(purchaseEventCount(item.id), 2);
 });
 
+test("an offline check-off keeps its purchase time and cannot check off a newer cycle", () => {
+  const { item } = shopping.addItem(owner.user, listId, { name: "Einkauf offline" });
+  const operation = {
+    id: randomUUID(),
+    expectedVersion: item.completionVersion,
+    performedAt: new Date(Date.now() - 3 * dayMilliseconds).toISOString(),
+  };
+  const completed = shopping.setCompleted(owner.user, item.id, true, operation);
+  assert.equal(completed.completedAt, operation.performedAt);
+  assert.equal(completed.completionVersion, operation.id);
+  const event = database
+    .prepare("SELECT purchased_at FROM item_purchase_events WHERE item_id = ?")
+    .get(item.id) as { purchased_at: string };
+  assert.equal(event.purchased_at, operation.performedAt);
+  assert.equal(
+    shopping.setCompleted(owner.user, item.id, true, operation).completedAt,
+    operation.performedAt,
+  );
+  assert.equal(purchaseEventCount(item.id), 1);
+
+  const reopened = shopping.addItem(owner.user, listId, { name: item.name }).item;
+  assert.notEqual(reopened.completionVersion, operation.id);
+  assert.equal(shopping.setCompleted(owner.user, item.id, true, operation).completedAt, null);
+  assert.throws(
+    () => shopping.setCompleted(owner.user, item.id, true, { ...operation, id: randomUUID() }),
+    /Einkaufsstatus wurde inzwischen geändert/,
+  );
+  assert.throws(
+    () => shopping.setCompleted(outsider.user, item.id, true, operation),
+    /nicht gefunden/,
+  );
+  assert.equal(purchaseEventCount(item.id), 1);
+});
+
 test("weekly suggestions use recent purchase days and tolerate a skipped week", () => {
   const now = new Date("2026-07-19T12:00:00.000Z");
   const dueItemId = completedItem(
