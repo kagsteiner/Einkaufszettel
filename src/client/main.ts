@@ -1167,7 +1167,7 @@ async function openRecurringDialog(listId: string, trigger: HTMLButtonElement): 
       .join("");
     const dialog = createDialog(`<form class="dialog-form recurring-preview" data-recurring-preview>
       <div class="dialog-heading"><div><p class="eyebrow">Regelmäßig gekauft</p><h2>Was ist dran?</h2></div><button class="close-button" type="button" data-close aria-label="Schließen">×</button></div>
-      <p class="settings-copy">Basierend auf den letzten fünf Käufen. Namen und Mengen kannst du vor dem Hinzufügen anpassen.</p>
+      <p class="settings-copy">Die Fälligkeit ist aus eurem Kaufrhythmus geschätzt. Prüfe, was zu Hause fehlt. Namen und Mengen kannst du vor dem Hinzufügen anpassen.</p>
       <div class="ingredient-list">${rows}</div>
       <p class="form-error" role="alert"></p>
       <div class="dialog-actions"><button class="primary-button" type="submit">Auswahl hinzufügen</button></div>

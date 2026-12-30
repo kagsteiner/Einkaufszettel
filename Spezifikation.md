@@ -86,7 +86,9 @@ Wird ein vorhandenes Item erneut hinzugefügt, aktualisiert die Anwendung dessen
 
 ### Regelmäßige Einkäufe
 
-Beim Abhaken eines Items speichert die Anwendung ein Kaufereignis. Pro Item und Zettel berechnet sie aus den letzten fünf Kaufzeitpunkten den durchschnittlichen Abstand. Sobald der nächste erwartete Kauf höchstens 24 Stunden entfernt oder bereits überfällig ist, erscheint das Item unter „Was ist dran?“ als Vorschlag. Für eine Berechnung sind mindestens zwei Käufe erforderlich.
+Beim Abhaken eines Items speichert die Anwendung ein Kaufereignis. Für „Wieder kaufen“ wertet sie pro Item und Zettel bis zu fünf unterschiedliche Einkaufstage aus. Mehrere Kaufereignisse am selben Tag zählen dafür einmal. Ein Vorschlag setzt mindestens drei Einkaufstage voraus. Als Kaufrhythmus dient der Median der Abstände. Er darf höchstens 35 Tage betragen, und die Mehrheit der Abstände muss höchstens zwei Tage oder 30 Prozent davon abweichen, je nachdem, welcher Spielraum größer ist.
+
+Der nächste Kauf wird aus dem letzten Kaufzeitpunkt und dem auf ganze Tage gerundeten Kaufrhythmus geschätzt. Ein erledigtes Item erscheint frühestens 24 Stunden vorher und bleibt bis zu einem weiteren Kaufintervall sichtbar, höchstens jedoch 14 Tage nach dem geschätzten Termin.
 
 Alle fälligen Vorschläge sind zunächst ausgewählt. Namen und die zuletzt verwendeten Mengen können vor dem Hinzufügen bearbeitet werden. Die bestätigten Items werden atomar auf ihrem bisherigen Zettel reaktiviert. Das Zurücksetzen eines erledigten Items auf „offen“ entfernt die bestehende Kaufhistorie nicht.
 

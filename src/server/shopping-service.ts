@@ -14,6 +14,8 @@ import { combineAmounts, type NormalizedQuantity, normalizeQuantity } from "./qu
 import { cleanRequiredText, normalizeComparableText } from "./text.ts";
 
 const dayMilliseconds = 24 * 60 * 60 * 1_000;
+const maximumRecurringIntervalDays = 35;
+const maximumOverdueDays = 14;
 
 type ItemRow = {
   category: ProductCategory;
@@ -443,21 +445,25 @@ export class ShoppingService {
     this.assertListAccess(user, listId);
     const eventRows = this.database
       .prepare(
-        `WITH ranked_events AS (
-           SELECT e.item_id, e.purchased_at,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY e.item_id ORDER BY e.purchased_at DESC
-                  ) AS event_rank
+        `WITH purchase_days AS (
+           SELECT e.item_id, MAX(e.purchased_at) AS purchased_at
            FROM item_purchase_events e
            JOIN items i ON i.id = e.item_id
-           WHERE i.list_id = ? AND i.completed_at IS NOT NULL
+           WHERE i.list_id = ? AND i.completed_at IS NOT NULL AND e.purchased_at <= ?
+           GROUP BY e.item_id, substr(e.purchased_at, 1, 10)
+         ), ranked_days AS (
+           SELECT item_id, purchased_at,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY item_id ORDER BY purchased_at DESC
+                  ) AS day_rank
+           FROM purchase_days
          )
          SELECT item_id, purchased_at
-         FROM ranked_events
-         WHERE event_rank <= 5
+         FROM ranked_days
+         WHERE day_rank <= 5
          ORDER BY item_id, purchased_at`,
       )
-      .all(listId) as Array<{ item_id: string; purchased_at: string }>;
+      .all(listId, now.toISOString()) as Array<{ item_id: string; purchased_at: string }>;
     const purchaseTimesByItem = new Map<string, number[]>();
     for (const event of eventRows) {
       const timestamp = Date.parse(event.purchased_at);
@@ -469,23 +475,17 @@ export class ShoppingService {
       purchaseTimesByItem.set(event.item_id, purchaseTimes);
     }
 
-    const latestAllowedDueTime = now.getTime() + dayMilliseconds;
+    const nowTime = now.getTime();
     const suggestions: RecurringSuggestion[] = [];
     for (const [itemId, purchaseTimes] of purchaseTimesByItem) {
-      if (purchaseTimes.length < 2) {
-        continue;
-      }
-      const firstPurchase = purchaseTimes[0];
       const lastPurchase = purchaseTimes.at(-1);
-      if (firstPurchase === undefined || lastPurchase === undefined) {
+      const intervalDays = estimatePurchaseIntervalDays(purchaseTimes);
+      if (lastPurchase === undefined || intervalDays === null) {
         continue;
       }
-      const averageInterval = (lastPurchase - firstPurchase) / (purchaseTimes.length - 1);
-      if (averageInterval <= 0) {
-        continue;
-      }
-      const dueTime = lastPurchase + averageInterval;
-      if (dueTime > latestAllowedDueTime) {
+      const dueTime = lastPurchase + intervalDays * dayMilliseconds;
+      const overdueLimit = Math.min(intervalDays, maximumOverdueDays) * dayMilliseconds;
+      if (dueTime > nowTime + dayMilliseconds || nowTime - dueTime > overdueLimit) {
         continue;
       }
       const item = this.getItem(user, itemId);
@@ -787,6 +787,38 @@ export class ShoppingService {
       .get(itemId) as { position: number };
     return row.position;
   }
+}
+
+function estimatePurchaseIntervalDays(purchaseTimes: number[]): number | null {
+  if (purchaseTimes.length < 3) {
+    return null;
+  }
+
+  const intervals = [];
+  let previousDay: number | undefined;
+  for (const purchaseTime of purchaseTimes) {
+    const purchaseDay = Math.floor(purchaseTime / dayMilliseconds);
+    if (previousDay !== undefined) {
+      intervals.push(purchaseDay - previousDay);
+    }
+    previousDay = purchaseDay;
+  }
+  intervals.sort((left, right) => left - right);
+  const lowerMiddle = intervals.at(Math.floor((intervals.length - 1) / 2));
+  const upperMiddle = intervals.at(Math.floor(intervals.length / 2));
+  if (lowerMiddle === undefined || upperMiddle === undefined) {
+    return null;
+  }
+  const median = (lowerMiddle + upperMiddle) / 2;
+  if (median < 1 || median > maximumRecurringIntervalDays) {
+    return null;
+  }
+
+  const tolerance = Math.max(2, median * 0.3);
+  const matchingIntervals = intervals.filter(
+    (interval) => Math.abs(interval - median) <= tolerance,
+  );
+  return matchingIntervals.length > intervals.length / 2 ? Math.round(median) : null;
 }
 
 function normalizeQuantities(value: unknown): NormalizedQuantity[] {

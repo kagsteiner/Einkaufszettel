@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { after, before, test } from "node:test";
+import { after, before, beforeEach, test } from "node:test";
 import { AuthService, type SessionCredentials } from "../src/server/auth-service.ts";
 import { loadConfig } from "../src/server/config.ts";
 import type { AppDatabase } from "../src/server/database.ts";
@@ -28,7 +28,10 @@ before(async () => {
     email: "sam@example.com",
     password: "Sam hat ein langes Passwort",
   });
-  listId = shopping.createList(owner.user, "Wochenmarkt").id;
+});
+
+beforeEach(() => {
+  listId = shopping.createList(owner.user, `Wochenmarkt ${randomUUID()}`).id;
 });
 
 after(() => database.close());
@@ -46,28 +49,29 @@ test("only transitions to completed create purchase events", () => {
   assert.equal(purchaseEventCount(item.id), 2);
 });
 
-test("due suggestions use the last five purchases and include tomorrow", () => {
+test("weekly suggestions use recent purchase days and tolerate a skipped week", () => {
   const now = new Date("2026-07-19T12:00:00.000Z");
   const dueItemId = completedItem(
-    "Hafermilch",
+    "-L Milch",
     now,
     [100, 34, 27, 20, 13, 6],
     [{ amount: "2", unit: "l" }],
   );
-  completedItem("Waschmittel", now, [12, 5]);
-  completedItem("Einmalkauf", now, [3]);
-  const activeItemId = completedItem("Bereits offen", now, [13, 6]);
+  const skippedWeekId = completedItem("Joghurt", now, [42, 35, 21, 14, 7]);
+  completedItem("Waschmittel", now, [19, 12, 5]);
+  const activeItemId = completedItem("Bereits offen", now, [20, 13, 6]);
   database.prepare("UPDATE items SET completed_at = NULL WHERE id = ?").run(activeItemId);
 
   const suggestions = shopping.getRecurringSuggestions(owner.user, listId, now);
 
   assert.deepEqual(
     suggestions.map((suggestion) => suggestion.itemId),
-    [dueItemId],
+    [skippedWeekId, dueItemId],
   );
-  assert.equal(suggestions[0]?.dueAt, "2026-07-20T12:00:00.000Z");
+  assert.equal(suggestions[0]?.dueAt, "2026-07-19T12:00:00.000Z");
+  assert.equal(suggestions[1]?.dueAt, "2026-07-20T12:00:00.000Z");
   assert.deepEqual(
-    suggestions[0]?.quantities.map(({ amount, unit }) => ({ amount, unit })),
+    suggestions[1]?.quantities.map(({ amount, unit }) => ({ amount, unit })),
     [{ amount: "2", unit: "l" }],
   );
   assert.throws(
@@ -76,9 +80,49 @@ test("due suggestions use the last five purchases and include tomorrow", () => {
   );
 });
 
+test("infrequent and irregular purchases do not become shopping suggestions", () => {
+  const now = new Date("2026-07-19T12:00:00.000Z");
+  completedItem("Kichererbsen", now, [220, 130]);
+  completedItem("Alufolie", now, [480, 360, 240, 120]);
+  completedItem("Nudeln", now, [52, 43, 40, 19]);
+  completedItem("Einmalkauf", now, [8]);
+
+  assert.deepEqual(shopping.getRecurringSuggestions(owner.user, listId, now), []);
+});
+
+test("repeat check-offs on one day count once and leave earlier purchase days visible", () => {
+  const now = new Date("2026-07-19T12:00:00.000Z");
+  const sameDayEvents = [6.2, 6.15, 6.1, 6.05, 6.02, 6];
+  const weeklyId = completedItem("Milch", now, [20, 13, ...sameDayEvents]);
+  const occasionalId = completedItem("Mehl", now, [13, ...sameDayEvents]);
+
+  const suggestions = shopping.getRecurringSuggestions(owner.user, listId, now);
+  assert.deepEqual(
+    suggestions.map(({ itemId }) => itemId),
+    [weeklyId],
+  );
+  assert.equal(suggestions[0]?.lastPurchasedAt, "2026-07-13T12:00:00.000Z");
+  assert.equal(purchaseEventCount(occasionalId), 7);
+});
+
+test("weekly and monthly suggestions expire after a bounded overdue period", () => {
+  const now = new Date("2026-07-19T12:00:00.000Z");
+  const monthlyId = completedItem("Spülmittel", now, [104, 74, 44]);
+  const weeklyId = completedItem("Brot", now, [28, 21, 14]);
+  completedItem("Käse", now, [29, 22, 15]);
+  completedItem("Reis", now, [105, 75, 45]);
+  completedItem("Früher wöchentlich", now, [120, 113, 106]);
+
+  const suggestions = shopping.getRecurringSuggestions(owner.user, listId, now);
+  assert.deepEqual(
+    suggestions.map(({ itemId }) => itemId),
+    [monthlyId, weeklyId],
+  );
+});
+
 test("adding a recurring suggestion keeps its history and accepts edited values", () => {
   const now = new Date();
-  const itemId = completedItem("Kaffee", now, [13, 6], [{ amount: "1", unit: "Packung" }]);
+  const itemId = completedItem("Kaffee", now, [21, 14, 7], [{ amount: "1", unit: "Packung" }]);
   shopping.updateItem(owner.user, itemId, {
     persistentNote: "Nur diese Röstung",
     purchaseNote: "Für das letzte Rezept gemahlen",
@@ -101,7 +145,7 @@ test("adding a recurring suggestion keeps its history and accepts edited values"
     item.quantities.map(({ amount, unit }) => ({ amount, unit })),
     [{ amount: "3", unit: "Packung" }],
   );
-  assert.equal(purchaseEventCount(itemId), 2);
+  assert.equal(purchaseEventCount(itemId), 3);
 });
 
 function completedItem(
