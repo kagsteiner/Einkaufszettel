@@ -47,6 +47,32 @@ test("the app shell advertises browser, iOS and Android icons", async ({ page })
   }
 });
 
+test("loading the shopping list renews both login cookies", async ({ page, context }, testInfo) => {
+  await register(page, "Dauerhaft angemeldet", `remember-${testInfo.project.name}@example.com`);
+
+  const sessionCookies = (await context.cookies()).filter(({ name }) =>
+    ["zettel_session", "zettel_csrf"].includes(name),
+  );
+  expect(sessionCookies).toHaveLength(2);
+  const nowInSeconds = Math.floor(Date.now() / 1_000);
+  const dayInSeconds = 24 * 60 * 60;
+  await context.addCookies(
+    sessionCookies.map((cookie) => ({ ...cookie, expires: nowInSeconds + 30 * dayInSeconds })),
+  );
+
+  const sessionResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/session",
+  );
+  await page.reload();
+  expect((await sessionResponse).ok()).toBe(true);
+  const renewedCookies = await context.cookies();
+  for (const cookie of sessionCookies) {
+    const renewed = renewedCookies.find(({ name }) => name === cookie.name);
+    expect(renewed?.value).toBe(cookie.value);
+    expect(renewed?.expires).toBeGreaterThan(nowInSeconds + 399 * dayInSeconds);
+  }
+});
+
 test("a password reset link asks once for a new password", async ({ page }) => {
   let resetPayload: unknown = null;
   await page.route("**/api/auth/password-reset", async (route) => {

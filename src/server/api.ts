@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { AuthService, SessionCredentials } from "./auth-service.ts";
+import type { AuthService, SessionTokens } from "./auth-service.ts";
 import type { AppConfig } from "./config.ts";
 import { AppError } from "./errors.ts";
 import type { EventHub } from "./event-hub.ts";
@@ -75,15 +75,14 @@ export async function handleApiRequest(
     const cookies = parseCookies(request.headers.cookie);
     const sessionToken = cookies.get(sessionCookieName) || null;
 
-    if (request.method === "GET" && pathname === "/api/session") {
+    if (request.method === "GET" && (pathname === "/api/session" || pathname === "/api/state")) {
       const user = authService.authenticate(sessionToken);
-      sendJson(response, 200, { user });
-      return true;
-    }
-
-    if (request.method === "GET" && pathname === "/api/state") {
-      const user = authService.authenticate(sessionToken);
-      sendJson(response, 200, shoppingService.getState(user));
+      const state = pathname === "/api/session" ? { user } : shoppingService.getState(user);
+      const renewed = authService.renewSession(sessionToken, cookies.get(csrfCookieName));
+      if (renewed) {
+        setSessionCookies(response, renewed, config);
+      }
+      sendJson(response, 200, state);
       return true;
     }
 
@@ -504,7 +503,7 @@ function parseCookies(header: string | undefined): Map<string, string> {
 
 function setSessionCookies(
   response: ServerResponse,
-  credentials: SessionCredentials,
+  credentials: SessionTokens,
   config: AppConfig,
 ): void {
   const maxAge = Math.max(0, Math.floor((Date.parse(credentials.expiresAt) - Date.now()) / 1_000));

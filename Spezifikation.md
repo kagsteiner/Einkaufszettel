@@ -20,6 +20,8 @@ Die Registrierung erfolgt mit E-Mail-Adresse, Anzeigename und Passwort. Eine Anm
 
 Passwörter werden niemals im Klartext oder reversibel gespeichert, sondern mit Argon2id und individuellem Salt gesichert. Nach erfolgreicher Anmeldung verwendet die Anwendung eine sichere serverseitige Sitzung mit `HttpOnly`-, `Secure`- und `SameSite`-Cookie; Sitzungstokens liegen in der Datenbank nur als Hash vor. Zustandsändernde HTTP-Anfragen werden zusätzlich gegen CSRF geschützt.
 
+Sitzung und Cookies gelten bis zu 400 Tage ab dem letzten Laden der Sitzung oder des Zettelstands. Die App verlängert beide Fristen dabei automatisch, solange die Sitzung und beide Cookies noch gültig sind. Abmelden beendet die aktuelle Sitzung sofort.
+
 Bei der Registrierung wird automatisch ein persönlicher Haushalt angelegt.
 
 Ein vergessenes Passwort kann in V1 nicht selbständig per E-Mail zurückgesetzt werden. Stattdessen erzeugt der Betreiber über ein Server-CLI einen vertraulichen, einmal verwendbaren und 30 Minuten gültigen Link. Auf der öffentlichen Zielseite vergibt der Benutzer ein neues Passwort mit einer einzelnen Eingabe. Nach erfolgreicher Änderung werden alle bestehenden Sitzungen und Reset-Links dieses Kontos ungültig. Reset-Tokens werden in der Datenbank ausschließlich als Hash gespeichert.

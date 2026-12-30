@@ -67,6 +67,41 @@ test("login and CSRF checks reject invalid credentials", async () => {
   );
 });
 
+test("an active legacy session renews for 400 days, but an expired one stays expired", async (t) => {
+  const day = 24 * 60 * 60 * 1_000;
+  const createdAt = Date.parse("2026-01-01T00:00:00.000Z");
+  t.mock.timers.enable({ apis: ["Date"], now: createdAt });
+  const { sessionToken, csrfToken, expiresAt, user } = await authService.register({
+    displayName: "Lange Sitzung",
+    email: "long-session@example.com",
+    password: "ein sicheres Passwort",
+  });
+  assert.equal(Date.parse(expiresAt), createdAt + 400 * day);
+
+  const legacyExpiry = createdAt + 30 * day;
+  database
+    .prepare("UPDATE sessions SET expires_at = ? WHERE token_hash = ?")
+    .run(new Date(legacyExpiry).toISOString(), hashToken(sessionToken));
+  const renewedAt = legacyExpiry - day;
+  t.mock.timers.setTime(renewedAt);
+  assert.equal(authService.renewSession(sessionToken, "wrong"), null);
+  assert.equal(authService.renewSession(sessionToken, undefined), null);
+  const renewed = authService.renewSession(sessionToken, csrfToken);
+  assert.deepEqual(renewed, {
+    sessionToken,
+    csrfToken,
+    expiresAt: new Date(renewedAt + 400 * day).toISOString(),
+  });
+
+  t.mock.timers.setTime(legacyExpiry + day);
+  assert.equal(authService.authenticate(sessionToken).id, user.id);
+  assert.doesNotThrow(() => authService.verifyCsrf(sessionToken, csrfToken));
+
+  t.mock.timers.setTime(renewedAt + 400 * day);
+  assert.equal(authService.renewSession(sessionToken, csrfToken), null);
+  assert.throws(() => authService.authenticate(sessionToken), /Bitte melde dich an/);
+});
+
 test("a one-time password reset changes the password and invalidates all sessions", async () => {
   const user = database
     .prepare("SELECT id FROM users WHERE email_normalized = ?")

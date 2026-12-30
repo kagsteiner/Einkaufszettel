@@ -14,7 +14,7 @@ import {
   verifyPassword,
 } from "./security.ts";
 
-const sessionLifetimeMilliseconds = 30 * 24 * 60 * 60 * 1_000;
+const sessionLifetimeMilliseconds = 400 * 24 * 60 * 60 * 1_000;
 const passwordResetLifetimeMilliseconds = 30 * 60 * 1_000;
 const dummyPasswordHash =
   "$argon2id$v=19$m=65536,t=3,p=1$0OftY+Vh5hCeZMToNkiRsQ$ioGpHMWbCro+Qz25b9Lzv2ybAKECqnfBnIRg9GnDiD8";
@@ -39,12 +39,16 @@ export type AuthenticatedUser = Readonly<{
   openAiKeyMask: string | null;
 }>;
 
-export type SessionCredentials = Readonly<{
+export type SessionTokens = Readonly<{
   csrfToken: string;
   expiresAt: string;
   sessionToken: string;
-  user: AuthenticatedUser;
 }>;
+
+export type SessionCredentials = SessionTokens &
+  Readonly<{
+    user: AuthenticatedUser;
+  }>;
 
 export class AuthService {
   private readonly database: AppDatabase;
@@ -129,6 +133,22 @@ export class AuthService {
       throw unauthorized();
     }
     return toAuthenticatedUser(row, this.config.developmentOpenAiApiKey !== null);
+  }
+
+  renewSession(sessionToken: string | null, csrfToken: string | undefined): SessionTokens | null {
+    if (!sessionToken || !csrfToken) {
+      return null;
+    }
+    const now = Date.now();
+    const seenAt = new Date(now).toISOString();
+    const expiresAt = new Date(now + sessionLifetimeMilliseconds).toISOString();
+    const result = this.database
+      .prepare(
+        `UPDATE sessions SET last_seen_at = ?, expires_at = ?
+         WHERE token_hash = ? AND csrf_token_hash = ? AND expires_at > ?`,
+      )
+      .run(seenAt, expiresAt, hashToken(sessionToken), hashToken(csrfToken), seenAt);
+    return result.changes ? { csrfToken, expiresAt, sessionToken } : null;
   }
 
   verifyCsrf(sessionToken: string | null, csrfToken: string | null): void {
