@@ -337,6 +337,7 @@ test("a household can maintain a live mobile shopping list", async ({ page }, te
       columns: getComputedStyle(grid).gridTemplateColumns.split(" ").length,
       imageHeight: imageRect.height,
       imageWidth: imageRect.width,
+      tileHeight: tile.getBoundingClientRect().height,
     };
   });
   expect(tileGeometry.columns).toBe((page.viewportSize()?.width || 0) <= 340 ? 2 : 3);
@@ -346,6 +347,30 @@ test("a household can maintain a live mobile shopping list", async ({ page }, te
   await expect(page.getByRole("button", { name: "Listenansicht" })).toBeVisible();
   oatTile = page.locator(".product-tile").filter({ hasText: "Hafermilch" });
   await expect(oatTile).toBeVisible();
+  await page.getByRole("button", { name: "Aktionen" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Kompaktansicht" }).click();
+  await expect(page.locator(".compact-tiles")).toBeVisible();
+  await expect(oatTile.getByText("2 l", { exact: true })).toBeVisible();
+  const compactGeometry = await oatTile.evaluate((tile) => {
+    const image = tile.querySelector(".product-tile-image")?.getBoundingClientRect();
+    const title = tile.querySelector(".product-tile-info strong")?.getBoundingClientRect();
+    if (!image || !title) throw new Error("Bild oder Produkttitel fehlt.");
+    return {
+      tileHeight: tile.getBoundingClientRect().height,
+      titleTop: title.top - image.top,
+      imageHeight: image.height,
+    };
+  });
+  expect(compactGeometry.tileHeight).toBeLessThan(tileGeometry.tileHeight * 0.8);
+  expect(compactGeometry.titleTop).toBeGreaterThan(compactGeometry.imageHeight / 2);
+  expect(compactGeometry.titleTop).toBeLessThan(compactGeometry.imageHeight);
+  await oatTile.getByRole("button", { name: "Hafermilch bearbeiten" }).click();
+  await expect(page.getByRole("dialog").getByLabel("Name", { exact: true })).toHaveValue(
+    "Hafermilch",
+  );
+  await page.getByRole("dialog").getByRole("button", { name: "Schließen" }).click();
+  await page.reload();
+  await expect(page.locator(".compact-tiles")).toBeVisible();
   await page.getByRole("button", { name: "Listenansicht" }).click();
 
   for (const product of [

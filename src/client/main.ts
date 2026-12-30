@@ -35,8 +35,7 @@ let currentState: AppState | null = null;
 let activeListId = localStorage.getItem("active-list-id");
 let sortMode: "alphabetical" | "store" =
   localStorage.getItem("sort-mode") === "store" ? "store" : "alphabetical";
-let shoppingView: "list" | "tiles" =
-  localStorage.getItem("shopping-view") === "tiles" ? "tiles" : "list";
+let shoppingView = parseShoppingView(localStorage.getItem("shopping-view"));
 let productImageCatalog = createProductImageCatalog(null);
 let productImageCacheKey = localStorage.getItem("product-image-cache-key") || "";
 let eventSource: EventSource | null = null;
@@ -325,7 +324,7 @@ function renderApplication(): void {
   }
   const activeList = currentState.lists.find((list) => list.id === activeListId) || null;
   app.innerHTML = `
-    <div class="app-shell ${activeList && shoppingView === "tiles" ? "tile-app-shell" : ""}">
+    <div class="app-shell ${activeList && shoppingView !== "list" ? "tile-app-shell" : ""}">
       <header class="app-header">
         <button class="wordmark" type="button" aria-label="Zur Zettelübersicht">
           <span aria-hidden="true">✓</span><strong>Zettel</strong>
@@ -357,22 +356,23 @@ function listMarkup(list: ShoppingList): string {
   const activeItems = list.items.filter((item) => !item.completedAt);
   const completedItems = list.items.filter((item) => item.completedAt);
   return `
-    <main class="list-paper ${shoppingView === "tiles" ? "tile-list-paper" : ""}">
+    <main class="list-paper ${shoppingView !== "list" ? "tile-list-paper" : ""}">
       <header class="list-heading">
         <div class="list-title">${list.imageId ? `<img src="${escapeHtml(applicationPath(`/api/images/${list.imageId}`))}" alt="">` : ""}<div><p class="eyebrow">Einkaufszettel</p><h1>${escapeHtml(list.name)}</h1></div></div>
         <div class="list-controls">
           <div class="view-switch" role="group" aria-label="Ansicht">
             <button type="button" data-shopping-view="list" aria-label="Listenansicht" aria-pressed="${shoppingView === "list"}" class="${shoppingView === "list" ? "active" : ""}"><span aria-hidden="true">☷</span><span class="desktop-label">Liste</span></button>
             <button type="button" data-shopping-view="tiles" aria-label="Bilderansicht" aria-pressed="${shoppingView === "tiles"}" class="${shoppingView === "tiles" ? "active" : ""}"><span aria-hidden="true">▦</span><span class="desktop-label">Bilder</span></button>
+            <button type="button" data-shopping-view="compact" aria-label="Kompaktansicht" aria-pressed="${shoppingView === "compact"}" class="${shoppingView === "compact" ? "active" : ""}"><span aria-hidden="true">▤</span><span>Kompakt</span></button>
           </div>
           <div class="heading-actions"><button class="quiet-button sort-button" type="button" data-sort-mode aria-label="Sortierung wechseln">${sortMode === "alphabetical" ? "A–Z" : "Laden"}</button><button class="quiet-button voice-button" type="button" data-voice-mode>Voice Mode</button><button class="quiet-button recurring-button" type="button" data-recurring-items><span class="desktop-label">Was ist dran?</span><span class="mobile-label">Dran</span></button><label class="quiet-button recipe-button"><span class="desktop-label">Rezeptfoto</span><span class="mobile-label">Foto</span><input type="file" data-recipe-file accept="image/*,.heic,.heif"></label><button class="quiet-button" type="button" data-list-menu aria-label="Zettel bearbeiten"><span class="desktop-label">Bearbeiten</span><span class="mobile-label" aria-hidden="true">•••</span></button></div>
           <button class="quiet-button mobile-list-actions" type="button" data-mobile-list-actions aria-haspopup="dialog">Aktionen</button>
         </div>
       </header>
-      <section class="shopping-items ${shoppingView === "tiles" ? "tile-shopping-items" : ""}" aria-label="Offene Produkte">
+      <section class="shopping-items ${shoppingView !== "list" ? "tile-shopping-items" : ""} ${shoppingView === "compact" ? "compact-tiles" : ""}" aria-label="Offene Produkte">
         ${
           activeItems.length
-            ? shoppingView === "tiles"
+            ? shoppingView !== "list"
               ? openTilesMarkup(activeItems)
               : openItemsMarkup(activeItems)
             : `<div class="empty-note"><span aria-hidden="true">✓</span><strong>Alles erledigt</strong><p>Füge unten etwas hinzu, sobald euch wieder etwas einfällt.</p></div>`
@@ -468,7 +468,7 @@ function tileMarkup(item: ShoppingItem): string {
       <span class="product-tile-info">
         <strong>${escapeHtml(item.name)}</strong>
         <span class="product-tile-quantity">${quantities || "–"}</span>
-        <small class="${item.purchaseNote ? "purchase-note" : ""}">${notes.length ? notes.join(" · ") : "&nbsp;"}</small>
+        <small class="${item.purchaseNote ? "purchase-note" : ""}">${notes.join(" · ")}</small>
       </span>
     </button>
     <button class="product-tile-edit" type="button" data-edit-item aria-label="${escapeHtml(item.name)} bearbeiten">•••</button>
@@ -500,12 +500,20 @@ function emptyListsMarkup(): string {
   </main>`;
 }
 
+function parseShoppingView(value: string | null | undefined): "list" | "tiles" | "compact" {
+  return value === "tiles" || value === "compact" ? value : "list";
+}
+
+function setShoppingView(view: typeof shoppingView): void {
+  shoppingView = view;
+  localStorage.setItem("shopping-view", view);
+  renderApplication();
+}
+
 function bindApplicationEvents(activeList: ShoppingList | null): void {
   for (const button of app.querySelectorAll<HTMLButtonElement>("[data-shopping-view]")) {
     button.addEventListener("click", () => {
-      shoppingView = button.dataset.shoppingView === "tiles" ? "tiles" : "list";
-      localStorage.setItem("shopping-view", shoppingView);
-      renderApplication();
+      setShoppingView(parseShoppingView(button.dataset.shoppingView));
     });
   }
   for (const tab of app.querySelectorAll<HTMLButtonElement>("[data-list-id]")) {
@@ -711,6 +719,7 @@ function openMobileListActions(list: ShoppingList): void {
       <div class="mobile-action-menu">
         <button class="mobile-action-item" type="button" data-mobile-voice><strong>Voice Mode</strong><span>Fehlende Produkte einfach einsprechen</span></button>
         <button class="mobile-action-item" type="button" data-mobile-sort><strong>${nextSortLabel}</strong><span>${currentSortLabel}</span></button>
+        <button class="mobile-action-item" type="button" data-mobile-compact><strong>${shoppingView === "compact" ? "Normale Bilderansicht" : "Kompaktansicht"}</strong></button>
         <button class="mobile-action-item" type="button" data-mobile-recurring><strong>Wieder kaufen</strong><span>Regelmäßig benötigte Produkte vorschlagen</span></button>
         <label class="mobile-action-item mobile-recipe-action"><strong>Rezept einlesen</strong><span>Zutaten aus einem Foto übernehmen</span><input type="file" data-mobile-recipe-file accept="image/*,.heic,.heif"></label>
         <button class="mobile-action-item" type="button" data-mobile-edit-list><strong>Liste bearbeiten</strong><span>Name oder Bild ändern</span></button>
@@ -727,6 +736,12 @@ function openMobileListActions(list: ShoppingList): void {
     dialog.close();
     renderApplication();
   });
+  dialog
+    .querySelector<HTMLButtonElement>("[data-mobile-compact]")
+    ?.addEventListener("click", () => {
+      dialog.close();
+      setShoppingView(shoppingView === "compact" ? "tiles" : "compact");
+    });
   dialog
     .querySelector<HTMLButtonElement>("[data-mobile-recurring]")
     ?.addEventListener("click", (event) => {
@@ -859,7 +874,7 @@ function syncActiveListItems(): void {
   const activeItems = list.items.filter((item) => !item.completedAt);
   const completedItems = list.items.filter((item) => item.completedAt);
   const openMarkup = activeItems.length
-    ? shoppingView === "tiles"
+    ? shoppingView !== "list"
       ? openTilesMarkup(activeItems)
       : openItemsMarkup(activeItems)
     : `<div class="empty-note"><span aria-hidden="true">✓</span><strong>Alles erledigt</strong><p>Füge unten etwas hinzu, sobald euch wieder etwas einfällt.</p></div>`;
