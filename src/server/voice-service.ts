@@ -6,7 +6,7 @@ import type { SettingsService } from "./settings-service.ts";
 
 export const maximumVoiceBytes = 12 * 1_024 * 1_024;
 export const voiceTranscriptionModel = "gpt-transcribe";
-export const voiceExtractionModel = "gpt-5.6-luna";
+export const voiceExtractionModel = "gpt-6-luna";
 
 export const voiceExtractionPrompt = `Du wandelst ein gesprochenes Einkaufsdiktat in eine strukturierte Einkaufsliste um.
 

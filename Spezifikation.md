@@ -118,7 +118,7 @@ Ein Benutzer kann ein Rezept fotografieren oder ein vorhandenes Bild auswählen.
 
 Rezepte dürfen in beliebiger Sprache vorliegen. Titel, Produktnamen und Zusatztexte werden auf Deutsch ausgegeben. Imperiale Massen- und Volumeneinheiten werden alltagstauglich in g, kg, ml oder l umgerechnet; `tsp` und `tbsp` werden zu TL und EL. Für feste Zutaten kann eine verlässliche zutatenspezifische Cup-zu-Gramm-Umrechnung verwendet werden, andernfalls wird Cup als Volumen in ml umgerechnet. Ergebnisse werden sinnvoll gerundet, ohne Packungsgrößen zu erfinden oder die Gesamtmenge des Rezepts zu verändern.
 
-V1 verwendet das Modell `gpt-5.6-terra`. Das Bild wird serverseitig gedreht, verkleinert, ohne Metadaten nach WebP kodiert und als Base64-Data-URL mit Bilddetail `high` an die Responses API gesendet. Die Antwort verwendet ein striktes strukturiertes Schema.
+Die Rezeptanalyse verwendet das Modell `gpt-6.1-terra`. Das Bild wird serverseitig gedreht, verkleinert, ohne Metadaten nach WebP kodiert und als Base64-Data-URL mit Bilddetail `high` an die Responses API gesendet. Die Antwort verwendet ein striktes strukturiertes Schema.
 
 Das Ergebnis ist immer ein unverbindlicher Vorschlag:
 

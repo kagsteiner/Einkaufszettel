@@ -91,7 +91,7 @@ test("voice analysis rejects unsupported and malformed results", async () => {
 
 test("voice models and extraction rules match the shopping-dictation use case", () => {
   assert.equal(voiceTranscriptionModel, "gpt-transcribe");
-  assert.equal(voiceExtractionModel, "gpt-5.6-luna");
+  assert.equal(voiceExtractionModel, "gpt-6-luna");
   assert.match(voiceExtractionPrompt, /Gespräche mit anderen Personen/);
   assert.match(voiceExtractionPrompt, /nicht benötigte Produkte nicht auf/);
   assert.match(voiceExtractionPrompt, /Selbstkorrekturen/);

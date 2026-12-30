@@ -6,7 +6,7 @@ import type { ImageService } from "./image-service.ts";
 import type { SettingsService } from "./settings-service.ts";
 import { normalizeComparableText } from "./text.ts";
 
-export const recipeModel = "gpt-5.6-terra";
+export const recipeModel = "gpt-6.1-terra";
 export const recipeAnalysisPrompt = `Analysiere das fotografierte Rezept unabhängig von seiner Ausgangssprache. Extrahiere ausschließlich Zutaten, die eingekauft werden können.
 
 Sprache:

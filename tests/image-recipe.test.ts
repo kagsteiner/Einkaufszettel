@@ -95,7 +95,7 @@ test("recipe analysis uses the personal key and preselects no pantry products", 
   const recipe = new RecipeService(database, imageService, settings, analyzer);
   const result = await recipe.analyzeRecipe(owner.user, testImage, "image/jpeg");
 
-  assert.equal(recipeModel, "gpt-5.6-terra");
+  assert.equal(recipeModel, "gpt-6.1-terra");
   assert.equal(receivedKey, "sk-test-this-key-is-only-a-fixture");
   assert.match(receivedImage, /^data:image\/webp;base64,/);
   assert.deepEqual(
